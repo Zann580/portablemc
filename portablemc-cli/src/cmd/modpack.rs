@@ -428,7 +428,8 @@ fn extract_overrides<R: Read + std::io::Seek>(
     let mut written_files = HashSet::new();
     for index in 0..archive.len() {
         let mut file = archive.by_index(index)?;
-        let Some(relative) = file.name().strip_prefix(&prefix) else {
+        let name = file.name()?;
+        let Some(relative) = name.strip_prefix(&prefix) else {
             continue;
         };
         let relative = relative.trim_end_matches('/');
