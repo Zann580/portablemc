@@ -35,6 +35,7 @@ a Rust crate for developers ~~and bindings for C and Python~~ (yet to come).
 - Very descriptive output and errors, with configurable verbosity.
 - Various output mode, including machine-readable output mode.
 - Fast parallel downloading of game files.
+- Import Modrinth App modpacks in the `.mrpack` format.
 - Find your system Java runtime, if compatible, and fallback to Mojang provided ones when available.
 - Distributed for many mainstream OS and architectures.
 
@@ -154,7 +155,21 @@ portablemc auth login
 portablemc auth list
 # Start the game with your authenticated account...
 portablemc start -u <your username> -a
+
+# Import and launch a Modrinth App modpack...
+portablemc import --mrpack MyModpack.mrpack
+portablemc start mrpack:my-modpack
 ```
+
+The imported instance name is derived from the pack name in its metadata. PortableMC
+prints the exact `start mrpack:<instance>` command after a successful import.
+PortableMC currently supports format version 1 Minecraft packs with vanilla, Fabric,
+Quilt, Forge, or NeoForge. Required and optional client files are included, files marked
+unsupported on the client are skipped, `overrides/` and `client-overrides/` are applied
+in that order, and `server-overrides/` is ignored. Downloaded files are checked against
+their SHA-1 and SHA-512 hashes and must use HTTPS download URLs.
+Downloads are limited to the standard Modrinth, GitHub, and GitLab hosts allowed for
+Modrinth packs.
 
 ## Contribute
 

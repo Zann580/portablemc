@@ -24,6 +24,31 @@ pub static GAME_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
 pub fn start(cli: &mut Cli, args: &StartArgs) -> ExitCode {
 
+    if let StartVersion::Mrpack { instance } = &args.version {
+        match super::modpack::resolve_instance(&cli.main_dir, instance) {
+            Ok(Some((mc_dir, version))) => {
+                let mut resolved_args = args.clone();
+                resolved_args.version = version;
+                if resolved_args.mc_dir.is_none() {
+                    resolved_args.mc_dir = Some(mc_dir);
+                }
+                return start(cli, &resolved_args);
+            }
+            Ok(None) => {
+                cli.out.log("error_mrpack_instance_not_found")
+                    .arg(instance)
+                    .error(format_args!("No imported Modrinth instance named {instance:?}"));
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                cli.out.log("error_mrpack_instance")
+                    .error(format_args!("Failed to load Modrinth instance: {error}"));
+                super::log_any_error(cli, &error, false, false);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
     match args.version {
         StartVersion::Mojang { 
             ref version,
@@ -82,6 +107,7 @@ pub fn start(cli: &mut Cli, args: &StartArgs) -> ExitCode {
             start_forge(loader, version, cli, args)
 
         }
+        StartVersion::Mrpack { .. } => unreachable!("Modrinth instances are resolved above"),
     }
 
 }

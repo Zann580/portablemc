@@ -80,9 +80,18 @@ pub struct CliArgs {
     pub msa_azure_app_id: Option<String>,
 }
 
+/// Import a modpack into PortableMC.
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    /// Import a Modrinth modpack archive (.mrpack).
+    #[arg(long, value_name = "FILE", required = true)]
+    pub mrpack: PathBuf,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum CliCmd {
     Start(StartArgs),
+    Import(ImportArgs),
     Search(SearchArgs),
     Auth(AuthArgs),
     Gen(GenArgs),
@@ -117,7 +126,7 @@ pub enum CliOutput {
 /// but also popular mod loaders, such as Fabric, Quilt, Forge, NeoForge and 
 /// LegacyFabric. It ensures that the version is properly installed prior to launching
 /// it.
-#[derive(Debug, Args)]
+#[derive(Debug, Args, Clone)]
 pub struct StartArgs {
     /// The version to launch (see more with '--help').
     /// 
@@ -175,6 +184,8 @@ pub struct StartArgs {
     /// 
     /// - neoforge::<loader-version> | neoforge:[<game-version>][:stable|unstable] => same
     /// as 'forge', but using the NeoForge repository. See https://neoforged.net/.
+    ///
+    /// - mrpack:<instance> => start an instance imported from a Modrinth .mrpack file.
     #[arg(default_value = "release")]
     pub version: StartVersion,
     /// Only ensures that the game is installed but don't launch the game. 
@@ -430,7 +441,10 @@ pub enum StartVersion {
         loader: forge::Loader,
         game_version: Option<String>,  // None for targeting "release"
         stable: bool,
-    }
+    },
+    Mrpack {
+        instance: String,
+    },
 }
 
 impl FromStr for StartVersion {
@@ -460,6 +474,7 @@ impl FromStr for StartVersion {
         let max_parts = match kind {
             "raw" => 1,
             "mojang" => 1,
+            "mrpack" => 1,
             "fabric" | "quilt" | "legacyfabric" | "babric" | "ornithe:fabric" | "ornithe:quilt" => 2,
             "forge" | "neoforge" => 2,
             _ => return Err(format!("unknown installer kind: {kind}")),
@@ -470,6 +485,14 @@ impl FromStr for StartVersion {
         }
 
         let version = match kind {
+            "mrpack" => {
+                if rest.is_empty() {
+                    return Err("mrpack installer requires an instance name".to_string());
+                }
+                Self::Mrpack {
+                    instance: rest.to_string(),
+                }
+            }
             "mojang" => {
                 match parts[0] {
                     "" | 
@@ -548,6 +571,35 @@ impl FromStr for StartVersion {
 
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_modrinth_instance_selector() {
+        assert!(matches!(
+            StartVersion::from_str("mrpack:my-modpack"),
+            Ok(StartVersion::Mrpack { instance }) if instance == "my-modpack"
+        ));
+        assert!(StartVersion::from_str("mrpack:").is_err());
+    }
+
+    #[test]
+    fn parses_mrpack_import_command() {
+        let args = CliArgs::try_parse_from([
+            "portablemc",
+            "import",
+            "--mrpack",
+            "MyModpack.mrpack",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.cmd,
+            CliCmd::Import(ImportArgs { mrpack }) if mrpack == PathBuf::from("MyModpack.mrpack")
+        ));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

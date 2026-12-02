@@ -1,6 +1,7 @@
 //! Implementing the logic for the different CLI commands.
 
 mod start;
+mod modpack;
 mod search;
 mod auth;
 mod r#gen;
@@ -77,6 +78,7 @@ pub fn main(args: &CliArgs) -> ExitCode {
 
     match &args.cmd {
         CliCmd::Start(start_args) => start::start(&mut cli, start_args),
+        CliCmd::Import(import_args) => modpack::import(&mut cli, import_args),
         CliCmd::Search(search_args) => search::search(&mut cli, search_args),
         CliCmd::Auth(auth_args) => auth::auth(&mut cli, auth_args),
         CliCmd::Gen(gen_args) => r#gen::r#gen(&mut cli, gen_args),
