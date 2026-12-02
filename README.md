@@ -158,8 +158,14 @@ portablemc start -u <your username> -a
 
 # Import and launch a Modrinth App modpack...
 portablemc import --mrpack MyModpack.mrpack
+# Or import from a direct HTTPS download URL...
+portablemc import --mrpack-link https://cdn.modrinth.com/data/.../pack.mrpack
 portablemc start mrpack:my-modpack
 ```
+
+Use exactly one of `--mrpack` or `--mrpack-link`. Link imports require a direct
+HTTPS download URL hosted by Modrinth, GitHub, or GitLab; project pages are not
+download URLs.
 
 The imported instance name is derived from the pack name in its metadata. PortableMC
 prints the exact `start mrpack:<instance>` command after a successful import.

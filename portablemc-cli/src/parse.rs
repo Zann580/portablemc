@@ -82,10 +82,14 @@ pub struct CliArgs {
 
 /// Import a modpack into PortableMC.
 #[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
 pub struct ImportArgs {
     /// Import a Modrinth modpack archive (.mrpack).
-    #[arg(long, value_name = "FILE", required = true)]
-    pub mrpack: PathBuf,
+    #[arg(long, value_name = "FILE")]
+    pub mrpack: Option<PathBuf>,
+    /// Import a Modrinth modpack from a direct download URL.
+    #[arg(long = "mrpack-link", value_name = "URL")]
+    pub mrpack_link: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -597,8 +601,35 @@ mod tests {
         .unwrap();
         assert!(matches!(
             args.cmd,
-            CliCmd::Import(ImportArgs { mrpack }) if mrpack == PathBuf::from("MyModpack.mrpack")
+            CliCmd::Import(ImportArgs { mrpack: Some(mrpack), mrpack_link: None })
+                if mrpack == PathBuf::from("MyModpack.mrpack")
         ));
+
+        let args = CliArgs::try_parse_from([
+            "portablemc",
+            "import",
+            "--mrpack-link",
+            "https://cdn.modrinth.com/data/example.mrpack",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.cmd,
+            CliCmd::Import(ImportArgs { mrpack: None, mrpack_link: Some(link) })
+                if link == "https://cdn.modrinth.com/data/example.mrpack"
+        ));
+
+        assert!(CliArgs::try_parse_from(["portablemc", "import"]).is_err());
+        assert!(
+            CliArgs::try_parse_from([
+                "portablemc",
+                "import",
+                "--mrpack",
+                "MyModpack.mrpack",
+                "--mrpack-link",
+                "https://cdn.modrinth.com/data/example.mrpack",
+            ])
+            .is_err()
+        );
     }
 }
 

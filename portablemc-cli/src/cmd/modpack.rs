@@ -97,7 +97,12 @@ impl Drop for StagingDirectory {
 }
 
 pub fn import(cli: &mut Cli, args: &ImportArgs) -> std::process::ExitCode {
-    match import_mrpack(cli, &args.mrpack) {
+    let result = match (&args.mrpack, &args.mrpack_link) {
+        (Some(path), None) => import_mrpack(cli, path),
+        (None, Some(link)) => import_mrpack_link(cli, link),
+        _ => Err(invalid_data("provide exactly one of --mrpack or --mrpack-link").into()),
+    };
+    match result {
         Ok((name, id)) => {
             cli.out
                 .log("import_mrpack_success")
@@ -117,6 +122,25 @@ pub fn import(cli: &mut Cli, args: &ImportArgs) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+fn import_mrpack_link(cli: &mut Cli, link: &str) -> Result<(String, String), Box<dyn StdError>> {
+    let link = valid_download_url(link).ok_or_else(|| {
+        invalid_data("Modrinth pack links must use HTTPS and an approved download host")
+    })?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let download_dir =
+        std::env::temp_dir().join(format!("portablemc-mrpack-{}-{nonce}", std::process::id()));
+    fs::create_dir(&download_dir)?;
+    let _temporary = StagingDirectory {
+        path: download_dir.clone(),
+        committed: false,
+    };
+
+    let pack_path = download_dir.join("pack.mrpack");
+    download::single(link.into_boxed_str(), pack_path.clone().into_boxed_path())
+        .download(LogHandler::new(&mut cli.out))?;
+    import_mrpack(cli, &pack_path)
 }
 
 pub fn resolve_instance(main_dir: &Path, id: &str) -> io::Result<Option<(PathBuf, StartVersion)>> {
