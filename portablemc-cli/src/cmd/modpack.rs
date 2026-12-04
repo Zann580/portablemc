@@ -166,40 +166,42 @@ pub fn resolve_instance(main_dir: &Path, id: &str) -> io::Result<Option<(PathBuf
         ));
     }
 
-    let version = match (
+    let version = start_version_from_metadata(metadata)?;
+
+    Ok(Some((directory, version)))
+}
+
+fn start_version_from_metadata(metadata: InstanceMetadata) -> io::Result<StartVersion> {
+    match (
         metadata.loader.as_deref(),
         metadata.loader_version.as_deref(),
     ) {
-        (None, None) => StartVersion::Mojang {
+        (None, None) => Ok(StartVersion::Mojang {
             version: metadata.minecraft_version,
-        },
-        (Some("fabric"), Some(loader_version)) => StartVersion::Fabric {
+        }),
+        (Some("fabric-loader"), Some(loader_version)) => Ok(StartVersion::Fabric {
             loader: fabric::Loader::Fabric,
             game_version: fabric::GameVersion::Name(metadata.minecraft_version),
             loader_version: fabric::LoaderVersion::Name(loader_version.to_string()),
-        },
-        (Some("quilt"), Some(loader_version)) => StartVersion::Fabric {
+        }),
+        (Some("quilt-loader"), Some(loader_version)) => Ok(StartVersion::Fabric {
             loader: fabric::Loader::Quilt,
             game_version: fabric::GameVersion::Name(metadata.minecraft_version),
             loader_version: fabric::LoaderVersion::Name(loader_version.to_string()),
-        },
-        (Some("forge"), Some(loader_version)) => StartVersion::Forge {
+        }),
+        (Some("forge"), Some(loader_version)) => Ok(StartVersion::Forge {
             loader: forge::Loader::Forge,
             version: forge_version(&metadata.minecraft_version, loader_version),
-        },
-        (Some("neoforge"), Some(loader_version)) => StartVersion::Forge {
+        }),
+        (Some("neoforge"), Some(loader_version)) => Ok(StartVersion::Forge {
             loader: forge::Loader::NeoForge,
             version: loader_version.to_string(),
-        },
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unsupported or incomplete Modrinth loader metadata",
-            ));
-        }
-    };
-
-    Ok(Some((directory, version)))
+        }),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported or incomplete Modrinth loader metadata",
+        )),
+    }
 }
 
 fn import_mrpack(cli: &mut Cli, pack_path: &Path) -> Result<(String, String), Box<dyn StdError>> {
@@ -732,6 +734,34 @@ mod tests {
     #[test]
     fn combines_minecraft_and_forge_versions() {
         assert_eq!(forge_version("1.18.2", "40.1.0"), "1.18.2-40.1.0");
+    }
+
+    #[test]
+    fn resolves_modrinth_fabric_loader_keys() {
+        let metadata = |loader: &str| InstanceMetadata {
+            format_version: 1,
+            id: "test-pack".to_string(),
+            name: "Test Pack".to_string(),
+            pack_version_id: "1".to_string(),
+            minecraft_version: "1.20.1".to_string(),
+            loader: Some(loader.to_string()),
+            loader_version: Some("0.15.11".to_string()),
+        };
+
+        assert!(matches!(
+            start_version_from_metadata(metadata("fabric-loader")),
+            Ok(StartVersion::Fabric {
+                loader: fabric::Loader::Fabric,
+                ..
+            })
+        ));
+        assert!(matches!(
+            start_version_from_metadata(metadata("quilt-loader")),
+            Ok(StartVersion::Fabric {
+                loader: fabric::Loader::Quilt,
+                ..
+            })
+        ));
     }
 
     #[test]
