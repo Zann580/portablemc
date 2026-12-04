@@ -5,14 +5,14 @@ use std::error::Error as StdError;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use portablemc::{download, fabric, forge, moj};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use zip::ZipArchive;
 
-use crate::parse::{ImportArgs, StartVersion};
+use crate::parse::{AddModArgs, ImportArgs, StartVersion};
 
 use super::{Cli, LogHandler, log_any_error};
 
@@ -43,7 +43,7 @@ struct MrpackFile {
     file_size: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 struct MrpackHashes {
     sha1: String,
     sha512: String,
@@ -81,6 +81,37 @@ struct InstanceMetadata {
     minecraft_version: String,
     loader: Option<String>,
     loader_version: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModrinthProject {
+    project_type: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModrinthSearch {
+    hits: Vec<ModrinthSearchHit>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModrinthSearchHit {
+    slug: String,
+    project_type: String,
+    title: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModrinthVersion {
+    files: Vec<ModrinthVersionFile>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct ModrinthVersionFile {
+    filename: String,
+    url: String,
+    primary: bool,
+    size: u64,
+    hashes: MrpackHashes,
 }
 
 struct StagingDirectory {
@@ -124,6 +155,33 @@ pub fn import(cli: &mut Cli, args: &ImportArgs) -> std::process::ExitCode {
     }
 }
 
+pub fn add_mod(cli: &mut Cli, args: &AddModArgs) -> std::process::ExitCode {
+    let mut failed = false;
+    for project in &args.projects {
+        match add_project_to_instance(cli, &args.instance, project) {
+            Ok(filename) => {
+                cli.out
+                    .log("modrinth_project_added")
+                    .arg(project)
+                    .success(format_args!("Added {filename}"));
+            }
+            Err(error) => {
+                failed = true;
+                cli.out
+                    .log("error_modrinth_project")
+                    .arg(project)
+                    .error(format_args!("Failed to add {project}: {error}"));
+                log_any_error(cli, error.as_ref(), false, false);
+            }
+        }
+    }
+    if failed {
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}
+
 fn import_mrpack_link(cli: &mut Cli, link: &str) -> Result<(String, String), Box<dyn StdError>> {
     let link = valid_download_url(link).ok_or_else(|| {
         invalid_data("Modrinth pack links must use HTTPS and an approved download host")
@@ -144,6 +202,18 @@ fn import_mrpack_link(cli: &mut Cli, link: &str) -> Result<(String, String), Box
 }
 
 pub fn resolve_instance(main_dir: &Path, id: &str) -> io::Result<Option<(PathBuf, StartVersion)>> {
+    let Some((directory, metadata)) = load_instance_metadata(main_dir, id)? else {
+        return Ok(None);
+    };
+    let version = start_version_from_metadata(metadata)?;
+
+    Ok(Some((directory, version)))
+}
+
+fn load_instance_metadata(
+    main_dir: &Path,
+    id: &str,
+) -> io::Result<Option<(PathBuf, InstanceMetadata)>> {
     if !is_instance_id(id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -166,9 +236,320 @@ pub fn resolve_instance(main_dir: &Path, id: &str) -> io::Result<Option<(PathBuf
         ));
     }
 
-    let version = start_version_from_metadata(metadata)?;
+    Ok(Some((directory, metadata)))
+}
 
-    Ok(Some((directory, version)))
+fn add_project_to_instance(
+    cli: &mut Cli,
+    instance: &str,
+    project_or_filename: &str,
+) -> Result<String, Box<dyn StdError>> {
+    let Some((instance_dir, metadata)) = load_instance_metadata(&cli.main_dir, instance)? else {
+        return Err(invalid_data(format!("Modrinth instance {instance:?} was not found")).into());
+    };
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(format!(
+            "portablemc/{} (https://github.com/theorzr/portablemc)",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let (project_type, file) = if let Some(project_type) = project_file_type(project_or_filename) {
+        let filename = validate_project_filename(project_or_filename)?;
+        resolve_project_filename(&client, &filename, project_type, &metadata)?
+    } else {
+        let project_id = project_or_filename;
+        if !valid_project_id(project_id) {
+            return Err(invalid_data(
+                "provide a Modrinth project slug/ID or an exact .jar/.zip filename",
+            )
+            .into());
+        }
+        let project_url = format!("https://api.modrinth.com/v2/project/{project_id}");
+        let project: ModrinthProject =
+            client.get(project_url).send()?.error_for_status()?.json()?;
+        if !matches!(project.project_type.as_str(), "mod" | "resourcepack") {
+            return Err(invalid_data(format!(
+                "Modrinth project {project_id:?} is not a mod or resource pack"
+            ))
+            .into());
+        }
+        let versions =
+            fetch_project_versions(&client, project_id, &project.project_type, &metadata)?;
+        let file = versions
+            .first()
+            .and_then(|version| {
+                version
+                    .files
+                    .iter()
+                    .find(|file| file.primary)
+                    .or_else(|| version.files.first())
+            })
+            .cloned()
+            .ok_or_else(|| invalid_data("compatible Modrinth version has no files"))?;
+        (project.project_type, file)
+    };
+
+    let filename = validate_project_filename(&file.filename)?;
+    let download_url = valid_download_url(&file.url)
+        .ok_or_else(|| invalid_data("Modrinth returned an unsupported download URL"))?;
+    let sha1 = parse_hash::<20>(&file.hashes.sha1)
+        .ok_or_else(|| invalid_data("Modrinth returned an invalid SHA-1 hash"))?;
+    let sha512 = parse_hash::<64>(&file.hashes.sha512)
+        .ok_or_else(|| invalid_data("Modrinth returned an invalid SHA-512 hash"))?;
+
+    let destination_dir = match project_type.as_str() {
+        "mod" => {
+            modrinth_loader(metadata.loader.as_deref())?;
+            instance_dir.join("mods")
+        }
+        "resourcepack" => instance_dir.join("resourcepacks"),
+        _ => return Err(invalid_data("unsupported Modrinth project type").into()),
+    };
+    fs::create_dir_all(&destination_dir)?;
+    let destination = destination_dir.join(&filename);
+    let filename_exists = fs::read_dir(&destination_dir)?.try_fold(false, |found, entry| {
+        let entry = entry?;
+        Ok::<_, io::Error>(
+            found
+                || entry
+                    .file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&filename),
+        )
+    })?;
+    if filename_exists {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("a file named {filename:?} already exists in this instance"),
+        )
+        .into());
+    }
+
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let staging_path =
+        destination_dir.join(format!(".portablemc-add-{}-{nonce}", std::process::id()));
+    fs::create_dir(&staging_path)?;
+    let mut staging = StagingDirectory {
+        path: staging_path.clone(),
+        committed: false,
+    };
+    let downloaded_path = staging_path.join(&filename);
+    let mut download = download::single(
+        download_url.into_boxed_str(),
+        downloaded_path.clone().into_boxed_path(),
+    );
+    download
+        .set_expected_sha1(Some(sha1))
+        .set_expected_size(u32::try_from(file.size).ok());
+    download.download(LogHandler::new(&mut cli.out))?;
+    if fs::metadata(&downloaded_path)?.len() != file.size
+        || sha512_file(&downloaded_path)? != sha512
+    {
+        return Err(invalid_data(format!(
+            "downloaded mod {filename:?} does not match the declared size or SHA-512 hash"
+        ))
+        .into());
+    }
+    fs::rename(downloaded_path, destination)?;
+    fs::remove_dir_all(&staging_path)?;
+    staging.committed = true;
+
+    Ok(filename)
+}
+
+fn resolve_project_filename(
+    client: &reqwest::blocking::Client,
+    filename: &str,
+    project_type: &str,
+    metadata: &InstanceMetadata,
+) -> Result<(String, ModrinthVersionFile), Box<dyn StdError>> {
+    for query in project_search_queries(filename) {
+        let mut search_url = reqwest::Url::parse("https://api.modrinth.com/v2/search")?;
+        search_url
+            .query_pairs_mut()
+            .append_pair("query", &query)
+            .append_pair(
+                "facets",
+                &serde_json::to_string(&[vec![format!("project_type:{project_type}")]])?,
+            )
+            .append_pair("limit", "20");
+        let search: ModrinthSearch = client.get(search_url).send()?.error_for_status()?.json()?;
+        let query_key = normalized_project_title(&query);
+        let mut hits = search
+            .hits
+            .into_iter()
+            .filter(|hit| hit.project_type == project_type)
+            .collect::<Vec<_>>();
+        hits.sort_by_key(|hit| normalized_project_title(&hit.title) != query_key);
+
+        for hit in hits {
+            let versions = fetch_project_versions(client, &hit.slug, project_type, metadata)?;
+            if let Some(file) = versions
+                .iter()
+                .flat_map(|version| &version.files)
+                .find(|file| file.filename.eq_ignore_ascii_case(filename))
+            {
+                return Ok((project_type.to_string(), file.clone()));
+            }
+        }
+    }
+
+    Err(invalid_data(format!(
+        "could not find an exact compatible Modrinth project file named {filename:?}"
+    ))
+    .into())
+}
+
+fn fetch_project_versions(
+    client: &reqwest::blocking::Client,
+    project_id: &str,
+    project_type: &str,
+    metadata: &InstanceMetadata,
+) -> Result<Vec<ModrinthVersion>, Box<dyn StdError>> {
+    if !valid_project_id(project_id) {
+        return Err(invalid_data("Modrinth returned an invalid project slug").into());
+    }
+    let mut versions_url = reqwest::Url::parse(&format!(
+        "https://api.modrinth.com/v2/project/{project_id}/version"
+    ))?;
+    {
+        let mut query = versions_url.query_pairs_mut();
+        if project_type == "mod" {
+            let loader = modrinth_loader(metadata.loader.as_deref())?;
+            query.append_pair("loaders", &serde_json::to_string(&[loader])?);
+        }
+        query.append_pair(
+            "game_versions",
+            &serde_json::to_string(&[metadata.minecraft_version.as_str()])?,
+        );
+    }
+    Ok(client
+        .get(versions_url)
+        .send()?
+        .error_for_status()?
+        .json()?)
+}
+
+fn modrinth_loader(loader: Option<&str>) -> io::Result<&'static str> {
+    match loader {
+        Some("fabric-loader") => Ok("fabric"),
+        Some("quilt-loader") => Ok("quilt"),
+        Some("forge") => Ok("forge"),
+        Some("neoforge") => Ok("neoforge"),
+        _ => Err(invalid_data(
+            "adding Modrinth mods requires an imported instance with a supported mod loader",
+        )),
+    }
+}
+
+fn valid_project_id(project_id: &str) -> bool {
+    !project_id.is_empty()
+        && project_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn project_file_type(filename: &str) -> Option<&'static str> {
+    match Path::new(filename)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("jar") => Some("mod"),
+        Some("zip") => Some("resourcepack"),
+        _ => None,
+    }
+}
+
+fn validate_project_filename(filename: &str) -> io::Result<String> {
+    let path = safe_relative_path(filename)?;
+    if path.components().count() != 1 || project_file_type(filename).is_none() {
+        return Err(invalid_data(
+            "Modrinth project file must be a single .jar or .zip filename",
+        ));
+    }
+    Ok(filename.to_string())
+}
+
+fn project_search_queries(filename: &str) -> Vec<String> {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(filename);
+    let lowercase = stem.to_ascii_lowercase();
+    let mut end = stem.len();
+    for marker in [
+        "-neoforge",
+        "_neoforge",
+        "-fabric",
+        "_fabric",
+        "-quilt",
+        "_quilt",
+        "-forge",
+        "_forge",
+        "_v",
+        "-v",
+    ] {
+        if let Some(index) = lowercase.find(marker) {
+            end = end.min(index);
+        }
+    }
+    for (index, byte) in stem.bytes().enumerate() {
+        if (byte == b'-' || byte == b'_')
+            && stem
+                .as_bytes()
+                .get(index + 1)
+                .is_some_and(u8::is_ascii_digit)
+        {
+            end = end.min(index);
+        }
+    }
+    let project_name = stem[..end].trim_matches(['-', '_']);
+    let mut queries = Vec::new();
+    let lowercase = project_name.to_ascii_lowercase();
+    if lowercase.starts_with("xaerominimap") {
+        queries.push("Xaero's Minimap".to_string());
+    } else if lowercase.starts_with("xaeroworldmap") {
+        queries.push("Xaero's World Map".to_string());
+    }
+
+    let spaced = split_camel_case(project_name)
+        .replace('-', " ")
+        .replace('_', " ");
+    if !spaced.is_empty() {
+        queries.push(spaced);
+    }
+    if !project_name.is_empty() && !queries.iter().any(|query| query == project_name) {
+        queries.push(project_name.to_string());
+    }
+    queries
+}
+
+fn split_camel_case(value: &str) -> String {
+    let mut output = String::new();
+    let characters = value.chars().collect::<Vec<_>>();
+    for (index, character) in characters.iter().copied().enumerate() {
+        if index > 0
+            && character.is_ascii_uppercase()
+            && (characters[index - 1].is_ascii_lowercase()
+                || characters[index - 1].is_ascii_digit())
+        {
+            output.push(' ');
+        }
+        output.push(character);
+    }
+    output
+}
+
+fn normalized_project_title(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn start_version_from_metadata(metadata: InstanceMetadata) -> io::Result<StartVersion> {
@@ -771,6 +1152,44 @@ mod tests {
         assert!(valid_download_url("https://example.com/file.jar").is_none());
         assert!(valid_download_url("http://cdn.modrinth.com/file.jar").is_none());
         assert!(valid_download_url("file:///C:/secret").is_none());
+    }
+
+    #[test]
+    fn resolves_project_search_terms_from_shared_filenames() {
+        assert_eq!(
+            project_search_queries("FallingTree-26.3-25.jar"),
+            ["Falling Tree", "FallingTree"]
+        );
+        assert_eq!(
+            project_search_queries("FreshAnimations_v1.11.2_26.1+.zip"),
+            ["Fresh Animations", "FreshAnimations"]
+        );
+        assert_eq!(
+            project_search_queries("InventoryProfilesNext-fabric-26.3-2.3.8.jar"),
+            ["Inventory Profiles Next", "InventoryProfilesNext"]
+        );
+        assert_eq!(
+            project_search_queries("libIPN-fabric-26.3-6.9.0.jar"),
+            ["lib IPN", "libIPN"]
+        );
+        assert_eq!(
+            project_search_queries("veinminer-fabric-2.14.1.jar"),
+            ["veinminer"]
+        );
+        assert_eq!(
+            project_search_queries("xaerominimap-fabric-26.3-26.6.2.jar"),
+            ["Xaero's Minimap", "xaerominimap"]
+        );
+        assert_eq!(
+            project_search_queries("xaeroworldmap-fabric-26.3-1.47.2.jar"),
+            ["Xaero's World Map", "xaeroworldmap"]
+        );
+        assert_eq!(
+            project_file_type("FreshAnimations.zip"),
+            Some("resourcepack")
+        );
+        assert_eq!(project_file_type("veinminer.jar"), Some("mod"));
+        assert!(validate_project_filename("../outside.jar").is_err());
     }
 
     #[test]

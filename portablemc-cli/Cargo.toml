@@ -25,7 +25,8 @@ xmlparser.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+rustls.workspace = true
 
 zip.workspace = true
 sha2.workspace = true

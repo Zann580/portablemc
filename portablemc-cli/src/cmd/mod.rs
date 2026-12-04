@@ -79,6 +79,9 @@ pub fn main(args: &CliArgs) -> ExitCode {
     match &args.cmd {
         CliCmd::Start(start_args) => start::start(&mut cli, start_args),
         CliCmd::Import(import_args) => modpack::import(&mut cli, import_args),
+        CliCmd::Modpack(modpack_args) => match &modpack_args.cmd {
+            crate::parse::ModpackCmd::Add(args) => modpack::add_mod(&mut cli, args),
+        },
         CliCmd::Search(search_args) => search::search(&mut cli, search_args),
         CliCmd::Auth(auth_args) => auth::auth(&mut cli, auth_args),
         CliCmd::Gen(gen_args) => r#gen::r#gen(&mut cli, gen_args),

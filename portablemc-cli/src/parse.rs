@@ -92,10 +92,33 @@ pub struct ImportArgs {
     pub mrpack_link: Option<String>,
 }
 
+/// Manage imported Modrinth modpacks.
+#[derive(Debug, Args)]
+pub struct ModpackArgs {
+    #[command(subcommand)]
+    pub cmd: ModpackCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModpackCmd {
+    /// Add compatible Modrinth projects to an imported instance.
+    Add(AddModArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AddModArgs {
+    /// Imported PortableMC modpack instance name.
+    pub instance: String,
+    /// Modrinth project slug/ID or exact project filename (.jar/.zip); can be repeated.
+    #[arg(required = true, num_args = 1.., value_name = "PROJECT_OR_FILENAME")]
+    pub projects: Vec<String>,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum CliCmd {
     Start(StartArgs),
     Import(ImportArgs),
+    Modpack(ModpackArgs),
     Search(SearchArgs),
     Auth(AuthArgs),
     Gen(GenArgs),
@@ -630,6 +653,26 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn parses_modpack_add_command() {
+        let args = CliArgs::try_parse_from([
+            "portablemc",
+            "modpack",
+            "add",
+            "fabulously-optimized",
+            "sodium",
+            "veinminer-fabric-2.14.1.jar",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.cmd,
+            CliCmd::Modpack(ModpackArgs {
+                cmd: ModpackCmd::Add(AddModArgs { instance, projects })
+            }) if instance == "fabulously-optimized"
+                && projects == ["sodium", "veinminer-fabric-2.14.1.jar"]
+        ));
     }
 }
 

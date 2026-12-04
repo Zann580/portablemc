@@ -161,6 +161,9 @@ portablemc import --mrpack MyModpack.mrpack
 # Or import from a direct HTTPS download URL...
 portablemc import --mrpack-link "https://cdn.modrinth.com/data/PROJECT_ID/versions/VERSION_ID/pack.mrpack"
 portablemc start mrpack:my-modpack
+
+# Add Modrinth projects to an imported instance by slug/ID or exact shared filename...
+portablemc modpack add my-modpack sodium FallingTree-26.3-25.jar FreshAnimations_v1.11.2_26.1+.zip
 ```
 
 Use exactly one of `--mrpack` or `--mrpack-link`. Link imports require a direct
@@ -176,6 +179,13 @@ in that order, and `server-overrides/` is ignored. Downloaded files are checked 
 their SHA-1 and SHA-512 hashes and must use HTTPS download URLs.
 Downloads are limited to the standard Modrinth, GitHub, and GitLab hosts allowed for
 Modrinth packs.
+
+`portablemc modpack add <instance> <project-or-filename>...` adds the latest version
+compatible with the imported instance when given a project slug or ID. Exact `.jar`
+and `.zip` filenames from Modrinth's shared-project list are also accepted; PortableMC
+looks up the matching compatible file, installing `.jar` files under `mods/` and
+`.zip` resource packs under `resourcepacks/`. Required dependencies of added projects
+are not installed automatically.
 
 ## Contribute
 
